@@ -1,0 +1,1104 @@
+# Load librarys {.unnumbered .unlisted}
+
+```{r librarys, warning=FALSE, message=FALSE}
+# Load necessary libraries
+library(tidyverse)
+library(readxl)
+library(glmmTMB)
+library(pacman)
+library(car)
+library(performance)
+library(DHARMa)
+library(broom)
+library(broom.mixed)
+library(ggeffects)
+```
+
+# Data preprocessing
+
+## Load and merge data
+
+```{r}
+# Load both excel sheets for bryophytes data
+header <- read_excel("data/2000_Z9_Kopfdaten.xlsx", sheet = 1)
+header # Size 6720 X 14
+moss <- read_excel("data/2000_Z9_Moose.xlsx", sheet = 1)
+moss # Size 59'243 x 6
+
+# Merge datasets based on a common column "aID_KD" and turn into a tibble
+data <- merge(header, moss, by = "aID_KD")
+data <- as_tibble(data)
+
+# Change the column name "Art" to "Artepitheton"
+colnames(data)[which(names(data) == "Art")] <- "Artepitheton"
+
+# Add the strings from column "Gattung" and "Artepitheton" together into column "Art"
+data <- data |>
+  mutate(Art = paste(Gattung, Artepitheton))
+```
+
+# Exploratory data analysis
+
+## Key data over
+```{r}
+# Get data type of "data" dataframe
+str(data)
+
+# Get dataframe dimensions
+dim(data) # Size 59'243 X 19 
+
+# Check all columns for NaN values and print the amount of NaN values per column
+sapply(data, function(x) sum(is.na(x)))
+
+# Count and print the amount of unique plots in "aID_STAO"
+print(paste("Number of unique plots (aID_STAO):", n_distinct(data$aID_STAO))) # 1372 Plots
+
+# Count and print the amount of unique species in "Art"
+print(paste("Number of unique species (Art):", n_distinct(data$Art))) # 564 Species
+
+# Print the unique values in the column "BGR_6"
+print(paste("Unique values in BGR_6:", toString(unique(data$BGR_6))))
+
+# Print the amount of times each BGR 6 appears
+table(data$BGR_6)
+
+# Print the unique values in the column "HN"
+print(paste("Unique values in HN:", toString(unique(data$HN))))
+# Print a summary of the dataframe
+summary(data)
+data
+```
+
+## Save a list of unique species as csv file
+
+```{r}
+# Create a list of unique species in "Art" column
+species_list <- unique(data$Art)
+
+# Sort them according to alphabetical order
+species_list <- species_list[order(species_list)]
+
+# Save the species list as a csv file
+write.csv(species_list, file = "outputs/species_list.csv", row.names = FALSE)
+```
+
+# Statistical analysis of species richness over time
+
+## Data processing for statistical analysis
+
+### Normalizing, centering and converting data types
+
+```{r}
+# Select only columns needed for analysis
+data_altered <- data |>
+  select(aID_STAO, yearMoos, Art, Hoehe, BGR_6, HN, XKoord_LV95, YKoord_LV95)
+
+# Alter "Hoehe" column by normalizing it (to get values between 0 and 1) and create a new column "Hoehe_nm"
+data_altered <- data_altered |>
+  mutate(Hoehe_nm = (Hoehe - min(Hoehe)) / (max(Hoehe) - min(Hoehe)))
+
+# Alter categorical columns to factors
+data_altered <- data_altered |>
+  mutate(BGR_6 = as.factor(BGR_6),
+         HN = as.factor(HN))
+
+# Center "yearMoos" around 2001 for better model convergence in a new column "yearMoos_centered"
+data_altered$yearMoos_centered <- data_altered$yearMoos - min(data_altered$yearMoos)
+
+# Create a second scaled version of "yearMoos" for use in elevation glmm
+data_altered$yearMoos_scaled <- scale(data_altered$yearMoos, center = TRUE, scale = TRUE)
+
+# Print the unique values in the column "yearMoos_centered"
+unique(data_altered$yearMoos_scaled)
+
+# Check the structure of the "data_altered" dataframe
+str(data_altered)
+data_altered
+```
+
+### Check for unique plot labelling over time
+
+```{r}
+###
+### This code is purely for testing and understanding the data and does not get rendered
+###
+
+# Check if "aID_STAO" has unique "BGR_6" and "HN" values
+# This is important since when aggregating the data per plot, a plot might have different labelling in
+# "BGR_6" and or "HN" due to a change in category over the years
+
+# Check wether every plot has an unique "BGR_6" labelling throughout time
+bgr_check <- data_altered |>
+  group_by(aID_STAO) |>
+    summarize(
+    unique_BGR_count = n_distinct(BGR_6),
+    .groups = 'drop'
+  ) |>
+  # Filter all plots which have more than 1 "BGR_6" value over time
+  filter(unique_BGR_count > 1)
+
+# Print the plots that have multiple "BGR_6" values over time
+bgr_check
+
+# Check wether every plot has an unique "HN" labelling throughout time
+hn_check <- data_altered |>
+  group_by(aID_STAO) |>
+  summarize(
+    unique_HN_count = n_distinct(HN),
+    .groups = 'drop'
+  ) |>
+  # Filter all plots which have more than 1 "HN" value over time
+  filter(unique_HN_count > 1)
+
+# Print the plots that have multiple "HN" values over time
+hn_check
+
+# We do have multiple labels over time in "HN" 
+# For example the plot with ID 563170 has 3 different "HN" values assigned over the study period
+
+# Due to the low amount of 45 Plots i neglect this change and just assign the first occurance of "HN" 
+# When aggregating later on!
+```
+
+### Calculate yearly mean richness per plot (alpha diversity)
+
+```{r}
+# Count the mean species occurrences per plot for every year by grouping "aID_STAO" and "yearMoos"
+richness_yearly <- data_altered |>
+  group_by(aID_STAO, yearMoos) |>
+  summarize(richness = n_distinct(Art)) # Count all unique species per plot
+richness_yearly
+```
+
+### Join altered environmental variables and yearly mean richness
+
+```{r}
+# Join environmental variables to "richness_yearly" on column "aID_STAO" and "yearMoos"
+richness_yearly <- richness_yearly |>
+  left_join(select(data_altered, aID_STAO, yearMoos, yearMoos_centered, yearMoos_scaled, BGR_6, HN, Hoehe, Hoehe_nm, XKoord_LV95, YKoord_LV95) |> distinct(),
+            by = c("aID_STAO", "yearMoos"))
+
+# Check the structure and possible NaN's of the final "richness_yearly" dataframe
+str(richness_yearly)
+richness_yearly
+sapply(richness_yearly, function(x) sum(is.na(x))) # We have no NaN values, great!!
+
+richness_yearly <- richness_yearly |>
+mutate(
+    BGR_6 = case_when(
+      BGR_6 == "Mittelland" ~ 'Central Plateau',
+      BGR_6 == "Jura" ~ "Jura",
+      BGR_6 == "Alpennordflanke" ~ "Northern Alps",
+      BGR_6 == "Alpensüdflanke" ~ "Southern Alps",
+      BGR_6 == "Westliche Zentralalpen" ~ "Western Central Alps",
+      BGR_6 == "Östliche Zentralalpen" ~ "Eastern Central Alps",
+      TRUE ~ BGR_6
+    ),
+    HN = case_when(
+      HN == "Wald" ~ "Forest",
+      HN == "Wiesen, Weiden" ~ "Grassland",
+      HN == "Nicht genutzte Flaechen" ~ "Non-productive areas",
+      HN == "Alpweiden" ~ "Alpine pastures",
+      HN == "Aecker" ~ "Arable land",
+      HN == "Siedlung" ~ "Settlements",
+      TRUE ~ HN
+    )
+  )
+
+# Save the richness_yearly object for use in the report
+saveRDS(richness_yearly, file = "rds_files/richness_yearly.rds")
+```
+
+### Key data overview richness yearly
+
+```{r}
+# Get a overall summary
+summary(richness_yearly)
+
+# Get std deviation of richness
+sd(richness_yearly$richness) # 7.9806
+
+# Get mean of richness
+mean(richness_yearly$richness) # 10.4892
+
+# Get median of richness
+median(richness_yearly$richness) # 9.0
+
+# Get the min value of richness
+min(richness_yearly$richness) # 1
+
+# Get the max value of richness
+max(richness_yearly$richness) # 50
+
+# Get the richness min, max, median, mean and std deviation per bgr
+richness_bgr = richness_yearly |>
+  group_by(BGR_6) |>
+  summarize(
+    min_richness = min(richness),
+    max_richness = max(richness),
+    mean_richness = mean(richness),
+    median_richness = median(richness),
+    std_dev_richness = sd(richness),
+    .groups = 'drop'
+  )
+# Save the richness_bgr object for use in the report
+saveRDS(richness_bgr, file = "rds_files/richness_bgr.rds")
+
+# Get the richness min, max, median, mean and std deviation per hn
+richness_hn = richness_yearly |>
+  group_by(HN) |>
+  summarize(
+    min_richness = min(richness),
+    max_richness = max(richness),
+    mean_richness = mean(richness),
+    median_richness = median(richness),
+    std_dev_richness = sd(richness),
+    .groups = 'drop'
+  )
+# Save the richness_hn object for use in the report
+saveRDS(richness_hn, file = "rds_files/richness_hn.rds")
+
+# Get the richness min, max, median, mean and std deviation for elevation quartiles and min max elevation value
+richness_elevation = richness_yearly |>
+  mutate(Hoehe_quartile = ntile(Hoehe, 4)) |>
+  group_by(Hoehe_quartile) |>
+  summarize(
+    min_richness = min(richness),
+    max_richness = max(richness),
+    mean_richness = mean(richness),
+    median_richness = median(richness),
+    std_dev_richness = sd(richness),
+    min_elevation = min(Hoehe),
+    max_elevation = max(Hoehe),
+    .groups = 'drop'
+    # Mutate the name of the quartiles for better understanding into percentages
+  ) |> mutate(Hoehe_quartile = case_when(
+    Hoehe_quartile == 1 ~ "0-25%",
+    Hoehe_quartile == 2 ~ "25-50%",
+    Hoehe_quartile == 3 ~ "50-75%",
+    Hoehe_quartile == 4 ~ "75-100%"
+  ))
+
+# Save the richness_elevation object for use in the report
+saveRDS(richness_elevation, file = "rds_files/richness_elevation.rds")
+```
+
+### Calculate yearly mean richness overall (gamma diversity)
+
+```{r}
+# Calculate the mean richness per year (gamma diversity)
+richness_overall <- richness_yearly |>
+  group_by(yearMoos_centered) |> 
+  summarize(
+    gamma_richness = mean(richness),
+    .groups = 'drop'
+  ) |>
+  # Add 2001 back to centered yearMoos to get original yearMoos values
+  mutate(yearMoos = yearMoos_centered + 2001)
+
+richness_overall
+
+# Save the richness_overall object for use in the report
+saveRDS(richness_overall, file = "rds_files/richness_overall.rds")
+```
+
+## GLMM species richness over time
+
+```{r}
+# Use glmm to analyze temporal trends in species richness using "centered yearMoos"
+glmm_time_centered <- glmmTMB(richness ~ yearMoos_centered + (yearMoos_centered | aID_STAO), data = richness_yearly, family = poisson)
+
+# Get summary
+summary(glmm_time_centered)
+
+# Get R^2
+r2(glmm_time_centered)
+
+# Check overdispersion
+check_overdispersion(glmm_time_centered)
+
+# Check Dharma simulated residuals
+set.seed(123)
+simulationOutput <- simulateResiduals(glmm_time_centered, plot = TRUE)
+simulationOutput
+```
+
+### Extracting coefficients from GLMM species richness over time
+
+```{r}
+# Extract the beta coefficient for yearMoos_centered
+beta_time_centered <- summary(glmm_time_centered)$coefficients$cond["yearMoos_centered", "Estimate"]
+beta_time_centered # 0.005804023
+
+# Exponentiate the beta coefficient to get the multiplicative effect per year
+exp(beta_time_centered) # 1.005821
+
+# Percentage change per year
+percent_yearly_time_centered <- (exp(beta_time_centered) - 1) * 100
+percent_yearly_time_centered # 0.5821% increase in species richness per year
+
+# Total percentage change over the 22 year period: 100 * (exp(beta_time_centered * 22) - 1)
+percent_change_time_centered <- 100 * (exp(beta_time_centered * 22) - 1)
+percent_change_time_centered # 13.6199% increase in species richness over time
+
+# Get the intercept at t = 0, base intercept is 1.8981871
+t0 = exp(1.8981871) # 6.67
+
+# Get the value at t = 22
+t22 = exp(1.8981871 + beta_time_centered * 22) # 7.58
+
+# Calculate the total percentage change over 22 years
+perc = 100 * (t22 - t0) / t0
+perc # 13.62%
+```
+
+### Use ggpredict to calculate species richness values over time
+
+```{r}
+###
+### Problems come up when predicting richness values using the fitted model over time
+###
+
+# When calculating diversity pear year manually using the GLMM coefficients, we get different results than using predict_response function from ggeffects package to predict richness values over time.
+# And both methods differ from the actual arithmetic mean (gamma diversity) values per year calculated before and stored in the "richness_overall" dataframe.
+
+# This poses some questions:
+    # Should i report the calculated richness using the GLMM coefficients or using ggeffects ?
+    # And if i should use ggeffect's "predict_response" function, which settings should i use ?
+
+###
+### Predict richness values over time using the GLMM coefficients and intercept for yearMoos_centered
+###
+# Beta is 0.005804023, and intercept is 1.8981871
+pred_time_glmm <- data.frame(
+  yearMoos_centered = seq(min(richness_yearly$yearMoos_centered), max(richness_yearly$yearMoos_centered), by = 1)
+)
+pred_time_glmm$predicted <- exp(1.8981871 + 0.005804023 * pred_time_glmm$yearMoos_centered)
+pred_time_glmm 
+
+###
+### Predicting richness values over time using predict_response function from ggeffects package
+###
+pred_time_centered = predict_response(
+model = glmm_time_centered, 
+terms = "yearMoos_centered", 
+margin = "empirical",
+type = "fixed",
+back_transform = TRUE, # Back-transform from log to response scale
+bias_correction = FALSE) # Since i do not understand what bias correction does here, i set it to FALSE
+print(pred_time_centered, n = Inf)
+
+# Save pred_time_centered for use in the report
+saveRDS(pred_time_centered, file = "rds_files/pred_time_centered.rds")
+
+
+# When comparing both trend prediction we can see that they differ quite a bit and none of them match the arithmetic mean (gamma diversity) ??
+pred_time_glmm
+pred_time_centered
+richness_overall
+
+# According to the mail by Stefan this does not seem to be wrong since the predicted values from ggeffects are based on the model and not on the arithmetic mean.
+# Thus deviations between both methods can occur.
+
+# Note here i use ggpredict for the glm_time_centered model, but i later use ggpredict for the other glmm models as well and have same problem that the predicted values do not match the arithmetic mean (gamma diversity) and the values calculated using the model coefficients.
+```
+
+### Plot residuals of GLMM species richness over time
+
+```{r}
+# Get unique coordinates into a dataframe
+coords_unique <- richness_yearly |>
+  select(aID_STAO, XKoord_LV95, YKoord_LV95) |>
+  distinct(aID_STAO, .keep_all = TRUE) |>
+  arrange(aID_STAO) # Makes sure they are in order
+coords_unique
+
+# Save the coords_unique dataframe object for use in the report
+saveRDS(coords_unique, file = "rds_files/coords_unique.rds")
+
+# Extract residuals from the "glmm_time_centered" model
+richness_yearly$res_time <- resid(glmm_time_centered)
+
+# Calculate mean residuals
+res_time <- richness_yearly |>
+  group_by(aID_STAO) |>
+  summarize(
+    mean_res_time = mean(res_time),
+    .groups = 'drop'
+  )
+
+# Add Coordinates and residuals toghether
+glmm_time_res <- coords_unique |>
+  left_join(res_time, by = "aID_STAO")
+glmm_time_res
+
+# Save the glmm_time_res dataframe object for use in the report
+saveRDS(glmm_time_res, file = "rds_files/glmm_time_res.rds")
+
+# Plot residuals in space
+ggplot(glmm_time_res, 
+       aes(x = XKoord_LV95, y = YKoord_LV95, color = mean_res_time)) +
+  geom_point(size = 3) +
+  scale_color_viridis_c() +
+  labs(title = "Residuals of fitted glmm per Plot",
+       x = "X Coordinate (LV95)",
+       y = "Y Coordinate (LV95)",
+       color = "Residuals") +
+  theme_minimal() +
+  coord_fixed()
+
+# Save the plot
+ggsave("outputs/plots_analysis/glmm_time_residuals_spatial.png", width = 12, height = 6, dpi = 400)
+
+# Even without calculating morans I, we can see that there is no spatial autocorrelation in the residuals !!! 
+```
+
+## GLMM species richness full model
+
+```{r}
+# Fit a full GLMM model with environmental variables and their interactions with yearMoos
+glmm_full <- glmmTMB(richness ~ 
+yearMoos_centered +
+Hoehe_nm +
+yearMoos_centered:Hoehe_nm + 
+BGR_6 + 
+yearMoos_centered:BGR_6 + 
+HN + 
+yearMoos_centered:HN + 
+(yearMoos_centered | aID_STAO), 
+data = richness_yearly, family = poisson)
+
+summary(glmm_full)
+r2(glmm_full)
+check_overdispersion(glmm_full)
+
+View(richness_yearly)
+```
+
+### Stepwise reduction of full GLMM model
+
+```{r}
+# Use function drop1 to see which predictors can be dropped
+drop1(glmm_full, test = "Chisq")
+
+glmm_2 <- update(glmm_full, ~ . - yearMoos_centered:Hoehe_nm)
+drop1(glmm_2 ,  test = "Chisq")
+
+glmm_final <- update(glmm_2, ~ . - yearMoos_centered:HN)
+drop1(glmm_final, test = "Chisq")
+
+# glmm_final is the final reduced model
+summary(glmm_final)
+r2(glmm_final)
+
+Anova(glmm_final, type = "III")
+
+set.seed(123)
+simulationOutput <- simulateResiduals(glmm_final, plot = TRUE)
+
+glmm_final_tidy = tidy(glmm_final, effects = "fixed")
+glmm_final_tidy
+
+# Save the final glmm model summary for later use as a .rds file
+saveRDS(glmm_final_tidy, file = "rds_files/glmm_final_summary.rds")
+
+# Save the final glmm model for later use as a .rds file
+saveRDS(glmm_final, file = "rds_files/glmm_final.rds")
+```
+
+### Morans I and plotting residuals
+
+```{r}
+# Fix the simulation codes to "fix" for fixed effects only
+glmmTMB::set_simcodes(g = glmm_final, val = "fix")
+
+# Simulate residuals with DHARMa
+res <- DHARMa::simulateResiduals(
+  fittedModel = glmm_final,
+  data = richness_yearly, 
+  n = 250, # default
+  refit = FALSE, # do not refit model (also default)
+  seed = 123, # default seed
+  method = "PIT" # default method
+)
+
+# Recalculate residuals per plot 
+res_re = recalculateResiduals(simulationOutput = res, 
+group = richness_yearly$aID_STAO, # Aggregate residuals by plot ID
+aggregateBy = "sum", #  Aggregation method (default is sum)
+seed = 123) # Set seed for reproducibility (default is 123)
+
+# Calculate morans I index for spatial autocorelation
+moran_glmm_full = testSpatialAutocorrelation(simulationOutput = res_re, x = coords_unique$XKoord_LV95, y = coords_unique$YKoord_LV95, plot = TRUE)
+
+# Get Morans I value 
+moran_glmm_full 
+
+# Output is:
+# data:  res_re
+# observed = 0.00727499, expected = -0.00072939, sd = 0.00124303, p-value = 1.199e-10
+# alternative hypothesis: Distance-based autocorrelation
+
+# Create a copy of the "coords_unique" dataframe for plotting
+glmm_res_full = coords_unique
+
+# Add DHARMa residuals to the copied dataframe
+glmm_res_full$glmm_res_full_re = res_re$scaledResiduals
+glmm_res_full
+
+# Save the glmm_res_full dataframe object for use in the report
+saveRDS(glmm_res_full, file = "rds_files/glmm_res_full.rds")
+
+# Plot residuals in space
+ggplot(glmm_res_full, 
+       aes(x = XKoord_LV95, y = YKoord_LV95, color = glmm_res_full_re)) +
+  geom_point(size = 3) +
+  scale_color_viridis_c() +
+  labs(title = "Residuals of scaled and fitted glmm per Plot",
+       x = "X Coordinate (LV95)",
+       y = "Y Coordinate (LV95)",
+       color = "Scaled Residuals") +
+  theme_minimal() +
+  coord_fixed()
+
+# Save the plot
+ggsave("outputs/plots_analysis/glmm_full_residuals_spatial.png", width = 12, height = 6, dpi = 400)
+```
+
+## GLMM Species richness BGR_6 over time
+
+```{r}
+# Fit a GLMM model to analyze species richness changes over time along BGR_6 categories
+glmm_bgr <- glmmTMB(richness ~ 
+yearMoos_centered +
+BGR_6 + 
+yearMoos_centered:BGR_6 + 
+(yearMoos_centered | aID_STAO), 
+data = richness_yearly, family = poisson)
+summary(glmm_bgr)
+
+Anova(glmm_bgr, type = "III")
+
+# Get the coefficients from the BGR model
+coefs_bgr <- tidy(glmm_bgr, effects = "fixed")
+coefs_bgr
+
+# Check overdispersion
+check_overdispersion(glmm_bgr)
+
+# DHARMa simulated residuals
+set.seed(123)
+simulationOutput_bgr <- simulateResiduals(glmm_bgr, plot = TRUE)
+simulationOutput_bgr
+
+# Save the glmm_bgr model for use in the report as a .rds file
+saveRDS(glmm_bgr, file = "rds_files/glmm_bgr.rds")
+```
+
+### Predict and plot richness trends per BGR_6 category
+
+```{r}
+# Use ggeffects to create predicted change over time for plotting
+pred_bgr = predict_response(
+model = glmm_bgr, 
+terms = c("yearMoos_centered", "BGR_6"), 
+margin = "empirical",
+type = "fixed",
+back_transform = TRUE, # Back-transform from log to response scale
+bias_correction = FALSE) # Since i do not understand what bias correction does here, i set it to FALSE
+print(pred_bgr, n = Inf)
+
+# Save pred_bgr for use in the report
+saveRDS(pred_bgr, file = "rds_files/pred_bgr.rds")
+
+###
+### Calculate yearly richness average (gamma richness) per BGR_6 category for plotting
+###
+# Prepare data for plotting richness counts per BGR_6 category
+richness_counts_bgr <- richness_yearly %>%
+  # Group by yearMoos_centered, richness, and BGR_6
+  group_by(yearMoos_centered, BGR_6) %>% 
+  # Count the number of occurrences
+  summarise(richness = mean(richness), .groups = 'drop')
+richness_counts_bgr
+
+###
+### Plot
+###
+ggplot() +
+  # Add richness data points
+geom_point(data = richness_counts_bgr,
+             # Die Größe (size) der Punkte wird durch die Häufigkeit (N) bestimmt
+             aes(x = yearMoos_centered, y = richness, colour = BGR_6),
+             alpha = 0.5) +
+geom_line(data = richness_counts_bgr,
+            aes(x = yearMoos_centered, y = richness, colour = BGR_6),
+            size = 0.8, alpha = 0.5) +
+
+  # Add model predictions
+  geom_line(data = pred_bgr,
+            aes(x = x, y = predicted, colour = group),
+            size = 1.2) +
+
+  # Set theme and labels
+  theme_bw() +
+  labs(x = "Year (centered)",
+       y = "Species richness",
+       colour = "BGR_6")
+
+# Save the plot
+ggsave("outputs/plots_analysis/richness_trends_bgr6.png", width = 12, height = 6, dpi = 400)
+```
+
+## GLMM Species richness HN over time
+
+```{r}
+# Fit a GLMM model to analyze species richness changes over time along HN categories
+glmm_hn <- glmmTMB(richness ~ 
+yearMoos_centered +
+HN + 
+yearMoos_centered:HN + 
+(yearMoos_centered | aID_STAO), 
+data = richness_yearly, family = poisson)
+summary(glmm_hn)
+
+Anova(glmm_hn, type = "III")
+
+# Since the interaction effect is not significant we do drop it using update
+glmm_hn_reduced <- update(glmm_hn, . ~ . - yearMoos_centered:HN)
+summary(glmm_hn_reduced)
+
+# Save the glmm_hn_reduced model for use  in the report as a .rds file
+saveRDS(glmm_hn_reduced, file = "rds_files/glmm_hn.rds")
+```
+
+### Predict and plot richness trends per HN category
+
+```{r}
+# Use ggeffects to create predicted change over time for plotting
+pred_hn = predict_response(
+model = glmm_hn_reduced, 
+terms = c("yearMoos_centered", "HN"), 
+margin = "empirical",
+type = "fixed",
+back_transform = TRUE, # Back-transform from log to response scale
+bias_correction = FALSE) # Since i do not understand what bias correction does here, i set it to FALSE
+print(pred_hn, n = Inf)
+
+# Save pred_hn for use in the report
+saveRDS(pred_hn, file = "rds_files/pred_hn.rds")
+
+###
+### Calculate yearly richness average (gamma richness) per HN category for plotting
+###
+# Prepare data for plotting richness counts per HN category
+richness_counts_hn <- richness_yearly %>%
+  # Group by yearMoos_centered, richness, and HN
+  group_by(yearMoos_centered, HN) %>% 
+  # Count the number of occurrences
+  summarise(richness = mean(richness), .groups = 'drop')
+richness_counts_hn
+
+###
+### Plot
+###
+ggplot() +
+  # Add richness data points
+geom_point(data = richness_counts_hn,
+             # Die Größe (size) der Punkte wird durch die Häufigkeit (N) bestimmt
+             aes(x = yearMoos_centered, y = richness, colour = HN),
+             alpha = 0.5) +
+geom_line(data = richness_counts_hn,
+            aes(x = yearMoos_centered, y = richness, colour = HN),
+            size = 0.8, alpha = 0.5) +
+
+  # Add model predictions
+  geom_line(data = pred_hn,
+            aes(x = x, y = predicted, colour = group),
+            size = 1.2) +
+
+  # Set theme and labels
+  theme_bw() +
+  labs(x = "Year (centered)",
+       y = "Species richness",
+       colour = "HN")
+
+# Save the plot
+ggsave("outputs/plots_analysis/richness_trends_hn.png", width = 12, height = 6, dpi = 400)
+```
+
+## GLMM species richness elevation gradient over time
+```{r}
+# Fit a GLMM model to analyze species richness changes over time along an elevation gradient
+glmm_elevation <- glmmTMB(richness ~ 
+yearMoos_scaled +
+Hoehe_nm + 
+(yearMoos_scaled | aID_STAO), 
+data = richness_yearly, family = poisson)
+summary(glmm_elevation)
+```
+
+### Predict and plot richness trends along elevation gradient
+```{r}
+# Use ggeffects to create predicted change over time for plotting
+pred_elevation = predict_response(
+model = glmm_elevation, 
+terms = c("yearMoos_scaled [all]", "Hoehe_nm [0, 0.25, 0.5, 0.75, 1]"), # We add parameter [all] to get all scaled yearMoos values for better plotting
+margin = "empirical",
+type = "fixed",
+back_transform = TRUE, # Back-transform from log to response scale
+bias_correction = FALSE) # Since i do not understand what bias correction does here, i set it to FALSE
+print(pred_elevation, n = Inf)
+
+# Save pred_elevation for use in the report
+saveRDS(pred_elevation, file = "rds_files/pred_elevation.rds")
+
+# The legend labels for the elevation quantiles
+quantile_labels <- c("Minimum (0%)", "1. Quartil (25%)", 
+                     "Median (50%)", "3. Quartil (75%)", "Maximum (100%)")
+
+# Plot
+ggplot() +
+  # Add richness data points
+geom_jitter(data = richness_yearly,
+             # Die Größe (size) der Punkte wird durch die Häufigkeit (N) bestimmt
+             aes(x = yearMoos_scaled, y = richness),
+             alpha = 0.5) +
+  # Add model predictions
+  geom_line(data = pred_elevation,
+            aes(x = x, y = predicted, colour = group),
+            size = 1.2) +
+
+  # Set theme and labels
+  theme_bw() +
+  labs(x = "Year (centered)",
+       y = "Species richness",
+       colour = "Elevation (normalized)") +
+
+  scale_colour_discrete(labels = quantile_labels)
+
+# Save the plot
+ggsave("outputs/plots_analysis/richness_trends_elevation.png", width = 12, height = 6, dpi = 400)
+```
+
+## GLM Binomial species occurance over time
+
+### Data processing for species occurance analysis
+```{r}
+# Print the amount of plots surveyed per year
+plots_per_year <- data |>
+  group_by(yearMoos) |>
+  summarize(
+    unique_plots = n_distinct(aID_STAO),
+    .groups = 'drop'
+  )
+plots_per_year
+
+# Create presence-absence dataframe where every species occurance per plot and year is marked as 1 or 0
+presence_absence <- data_altered |>
+  mutate(presence = 1) |> # Create a presence column with value 1
+  select(aID_STAO, yearMoos, Art, presence) |> # Select necessary columns
+  complete(aID_STAO, yearMoos, Art, fill = list(presence = 0)) # Results in a datframe size of n-years * n-taxa * n-plots
+presence_absence
+
+# Group according to "Art" and "yearMoos" to create aggregation dataframe 
+presence_absence_agg <- presence_absence |>
+  group_by(Art, yearMoos) |>
+  summarize(
+    Successes = sum(presence),
+    .groups = 'drop'
+  ) |>
+  # Join with plots_per_year to get the actual number of plots surveyed each year
+  left_join(plots_per_year, by = "yearMoos") |>
+  # Calculate Failures as: plots surveyed in that year - Successes
+  mutate(Failures = unique_plots - Successes) |>
+  # Remove the unique_plots column as it's no longer needed
+  select(-unique_plots)
+presence_absence_agg
+
+# "presence_absence_agg" essentialy is the Matrix described in the paper by Kathrin E.R Häberlin 2025
+# Column "Successes" is M[i, 1]: Number of plots in which species where present (successes)
+# Column "Failures" is M[i, 2]: Number of plots in which species where not present (Failures)
+
+# Nesting data by grouping according to to "Art" and aggregating all columns into one
+# Its now essentially a dataframe with 2 columns
+# One for the "Art" and another for the tibble that contains (Successes, Failures, yearMoos) as columns
+presence_absence_agg_nested <- presence_absence_agg |>
+  group_by(Art) |>
+  nest()
+presence_absence_agg_nested
+```
+
+### Applying GLM binomial to every species
+```{r}
+# Creating mapping function to apply glm to every now nested species dataframe
+glm_results <- presence_absence_agg_nested |>
+  mutate(
+    model = map(data, ~ glm(cbind(Successes, Failures) ~ yearMoos,
+                            data = .x, family = binomial)),
+    tidy_model = map(model, tidy) # Extract tidy summary for each model
+  )
+glm_results
+```
+
+### Extracting and summarizing GLM results
+```{r}
+# Extract the applied glm model
+glm_summary <- glm_results |>
+  select(Art, tidy_model) |>
+  unnest(tidy_model)
+glm_summary
+
+# Tidy the "glm_summary" by extracting the column with the intercept
+glm_trend_summary_intercept <- glm_summary |>
+  filter(term == "(Intercept)") |>
+  select(Art, estimate) |>
+  rename(intercept = estimate)
+glm_trend_summary_intercept
+
+# Tidy the "glm_summary" by extracting the column with the yearMoos trend and joining the intercept column
+glm_trend_summary <- glm_summary |>
+  filter(term == "yearMoos") |>
+  select(Art, estimate, std.error, statistic, p.value) |>
+  left_join(glm_trend_summary_intercept, by = "Art")
+glm_trend_summary
+
+# Calculate the first time a species occured and the last time using "presence_absence_agg"
+species_first_last <- presence_absence_agg |>
+  group_by(Art) |>
+  summarize(
+    first_year = min(yearMoos[Successes > 0]),
+    last_year = max(yearMoos[Successes > 0]),
+    .groups = 'drop'
+  )
+species_first_last
+
+# Join first and last year columns to the glm_trend_summary dataframe
+glm_trend_summary <- glm_trend_summary |>
+  left_join(species_first_last, by = "Art")
+glm_trend_summary
+
+# Calculate yearMoos_start and yearMoos_end columns
+glm_trend_summary <- glm_trend_summary |>
+  mutate(
+    yearMoos_start = first_year - 2001,
+    yearMoos_end   = last_year - 2001
+  )
+glm_trend_summary
+
+# Calculate odds ratios and thus percent change per time step by exponentiating the estimate
+glm_trend_summary <- glm_trend_summary |>
+  mutate(  
+    odds_ratio = exp(estimate))# exp(estimate) = odds ratio per year
+
+# Calculate percent change per year
+glm_trend_summary <- glm_trend_summary |>
+  mutate(
+    percent_change_per_year = (odds_ratio - 1) * 100) # Convert logit slope to % change per year
+
+# Add "significance_level" column levels depending on p-value
+glm_trend_summary <- glm_trend_summary |>
+  mutate(
+    significance_level = case_when(
+      p.value < 0.001 ~ "highly significant",
+      p.value < 0.01  ~ "very significant",
+      p.value < 0.05  ~ "significant",
+      TRUE            ~ "not significant"))
+
+# Ungroup the dataframe for filtering (does not really do something since dataframe contains ungrouped data anyway)
+glm_trend_summary <- ungroup(glm_trend_summary)
+glm_trend_summary
+
+# Save the glm_trend_summary dataframe for use in the report
+saveRDS(glm_trend_summary, file = "rds_files/glm_trend_summary.rds")
+
+# Slice only the significant species from the glm_trend_summary dataframe
+glm_trend_summary_significant <- glm_trend_summary |>
+  arrange(p.value) |>
+  filter(p.value < 0.05)
+
+# Print the number of significant species
+print(paste("Number of significant species:", nrow(glm_trend_summary_significant))) # 58
+# Print the amount of species with significant increase and decrease
+num_increasing <- nrow(filter(glm_trend_summary_significant, percent_change_per_year > 0))
+num_decreasing <- nrow(filter(glm_trend_summary_significant, percent_change_per_year < 0))
+print(paste("Number of significant increasing species:", num_increasing)) # 50
+print(paste("Number of significant decreasing species:", num_decreasing)) # 8
+
+# Save the glm_trend_summary_significant dataframe for use in the report
+saveRDS(glm_trend_summary_significant, file = "rds_files/glm_trend_summary_significant.rds")
+
+# Save the summary as csv file
+write.csv(glm_trend_summary, file = "outputs/glm_trend_summary.csv", row.names = FALSE)
+```
+
+### GLM Model problems
+```{r}
+# See deployr problems, some models do not converge for some species
+dplyr::last_dplyr_warnings()
+
+# Problem 1: As the model has trouble converging with 3 species ("Saccobasis polita", "Orthothecium strictum" and "Odontoschisma elongatum")
+polita <- filter(presence_absence_agg, Art == "Saccobasis polita")
+View(polita)
+strictum <- filter(presence_absence_agg, Art == "Orthothecium strictum")
+View(strictum)
+elongatum <- filter(presence_absence_agg, Art == "Odontoschisma elongatum")
+View(elongatum)
+# All species have very low occurances thus the model fitting is not working
+# We kust report that model fitting was not possible due to very low occurances
+
+# Problem 2: Having very few and then suddenly some observations !!
+# One of the significant species is "Brachytheciastrum collinum", it has almost none observations and then suddenly a slight increase
+collinum <- filter(presence_absence_agg, Art == "Brachytheciastrum collinum")
+collinum
+# Thus they might not be as important as other species which have more occurances overall
+# According to the meeting these species are fine to report as significant !!
+
+# To understand this better see the heatmap plot below!
+```
+
+### Plotting significant species trends
+```{r}
+# Define significance level order
+level_order <- c("highly significant", "very significant", "significant")
+
+# Order the factor level accordingly
+glm_trend_summary_significant <- glm_trend_summary_significant |>
+  mutate(
+    significance_level = fct_relevel(significance_level, level_order)
+  )
+
+# Plotting the significant species (with p-value below 0.05)
+ggplot(glm_trend_summary_significant, 
+       aes(x = reorder(Art, percent_change_per_year), # Reorder species by percent change
+           y = percent_change_per_year,
+           fill = significance_level)) +
+  geom_col() + # Create a bar plot
+  coord_flip() + # Flipes the bars from vertical to horizontal
+  labs(
+    x = "Species",
+    y = "Change in percent",
+  ) +
+  scale_fill_manual(
+    values = c(
+      "highly significant" = pal[5],
+      "very significant" = pal[7],
+      "significant" = pal[6],
+      "not significant" = pal[9]
+    ),
+    name = "Significance level"
+  ) +
+
+  # Place legend at the bottom center
+  theme(legend.position = "bottom") +
+  # Place the legend slightly to the left
+  theme(legend.justification = "center") +
+  theme(legend.direction = "horizontal")
+
+# Save the plot
+ggsave("outputs/plots_analysis/significant_species_trends.png", plot = last_plot(), width = 12, height = 8, dpi = 400)
+```
+
+### Heatmap of significant species occurances per year
+```{r}
+# Get the names of the significant species
+significant_species_art <- glm_trend_summary |>
+  arrange(p.value) |>
+  filter(p.value < 0.05) |>
+  pull(Art)
+significant_species_art
+
+# Print the number of significant species
+print(paste("Number of significant species:", length(significant_species_art))) # 62
+
+# Search for these species in the presence_absence_agg dataframe
+presence_absence_significant <- presence_absence_agg |>
+  filter(Art %in% significant_species_art) |>
+  group_by(Art) |>
+  mutate(total_successes = sum(Successes)) |>
+  ungroup()
+presence_absence_significant
+
+# Save the presence_absence_significant dataframe for use in the report
+saveRDS(presence_absence_significant, file = "rds_files/presence_absence_significant.rds")
+
+# Plot heatmap for significant species
+ggplot(presence_absence_significant,
+  aes(x = yearMoos,
+      y = reorder(Art, total_successes), # Reorder by total occurrences
+      fill = Successes)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = Successes), color = "white", size = 2) +
+  scale_fill_viridis_c() +
+  labs(
+    x = "Year", 
+    y = "Species",
+    fill = "Occurrences"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(axis.text.y = element_text(size = 8)) +
+  # Set grid to false
+  theme(panel.grid = element_blank()) +
+  # Change x limits to start from 2001
+  coord_cartesian(xlim = c(2001, max(presence_absence_significant$yearMoos))) +
+  # Change x ticks to show every 5 years
+  scale_x_continuous(    
+    breaks = seq(2001, 2023, by = 5) 
+  )
+
+# Save the plot
+ggsave("outputs/plots_analysis/significant_species_heatmap.png", plot = last_plot(), width = 12, height = 18, dpi = 400)
+```
+
+### Detailed occirance plot for "Buxbaumia viridis" and "Hypnum cupressiforme aggr."
+```{r}
+# Plot the yearly occurances of "Buxbaumia virdis"
+buxbaumia_data <- presence_absence_agg |>
+  filter(Art == "Buxbaumia viridis")
+ggplot(buxbaumia_data, aes(x = yearMoos, y = Successes)) +
+  geom_point() + 
+  geom_line() +
+  labs(title = "Yearly occurrences of Buxbaumia viridis",
+       x = "Year",
+       y = "Number of Plots with Occurance") +
+  theme_minimal()
+
+# Plot the yearly occurances of "Hypnum cupressiforme aggr."
+hypnum_data <- presence_absence_agg |>
+  filter(Art == "Hypnum cupressiforme aggr.")
+ggplot(hypnum_data, aes(x = yearMoos, y = Successes)) +
+  geom_point() +
+  geom_line() +
+  labs(title = "Yearly occurrences of Hypnum cupressiforme aggr.",
+       x = "Year",
+       y = "Number of Plots with Occurance") +
+  theme_minimal()
+
+# Both of the have a very high change in occurance over time in percent.
+# But this is due to very low initial occurance values in the beginning of the time series and then a steady increase.
+```
+
+
+# Single species glm for testing
+```{r}
+# Ungroup the presence_absence_agg
+presence_absence_agg <- ungroup(presence_absence_agg)
+presence_absence_agg
+
+
+abietina <- filter(presence_absence_agg, Art == "abietina")
+View(abietina)
+
+
+
+glm <- glm(
+  # Die 23x2 Matrix M als abhängige Variable
+  cbind(Successes, Failures) ~ yearMoos, 
+  data = abietina, 
+  family = binomial(link = "logit")
+)
+summary(glm)
+
+trachypodium <- filter(presence_absence_agg, Art == "trachypodium")
+View(trachypodium)
+```

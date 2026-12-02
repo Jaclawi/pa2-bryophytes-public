@@ -1,0 +1,684 @@
+# Setting up global plot theme and sizes
+```{r}
+# Load libraries used throughout the document
+library(ggplot2)
+library(tidyverse)
+library(ggsci)
+library(extrafont)
+
+###
+### Color palette and global size setting
+###
+# Load color palette
+pal = pal_npg("nrc")(10)
+
+# Plot these colors
+# barplot(rep(1, 10), col = pal, border = NA, space = 0, axes = FALSE)
+
+# Set plot width
+plot_width = 11 # in inches
+
+###
+### Global ggplot2 theme settings
+###
+
+# Set global theme for ggplot2
+theme_set(
+    theme_classic() + # Start with a base theme
+    theme(
+    # 1. Globaly set font family and size for all text elements
+    text = element_text(
+        family = "Sans", # Global font family
+        size = 20          # Global base font size
+    ),
+
+    # 2. Fine-tuning for specific elements (overrides the global setting)
+    # Axis titles
+    axis.title = element_text(
+        size = 11, 
+        color = "black"
+    ),
+
+    # Axis text (text on the axes)
+    axis.text = element_text(size = 11, color = "black"),
+
+    # Legend titles
+    legend.title = element_text(
+        size = 11, 
+        face = "bold"
+    ),
+    # Legend text (text next to the symbols in the legend)
+    legend.text = element_text(size = 11)
+    )
+)
+```
+
+# Spatial distribution of the permanent surveyed plots across Switzerland
+
+```{r}
+###
+### Load necessary libraries
+###
+library(tidyverse)
+library(ggplot2)
+library(patchwork)
+library(sf)
+
+###
+### Load Data
+###
+# Load richness_yearly 
+richness_yearly <- readRDS("rds_files/richness_yearly.rds")
+
+# Load coords_unique
+coords_unique <- readRDS("rds_files/coords_unique.rds")
+
+# Load swiss boundary shape file
+country <- st_read("assets/swissboundaries3d_2025-04_2056_5728.shp/swissBOUNDARIES3D_1_5_TLM_LANDESGEBIET.shp")
+
+# Load Lakes shape file
+lakes <- st_read("assets/swissTLMRegio_Product_LV95/Hydrography/swissTLMRegio_lake.shp")
+
+# Load BGR shape file
+bgr <- st_read("assets/biogeographische_regionen_2056.shp/N2020_Revision_BiogeoRegion.shp")
+
+bgr <- bgr |>
+mutate(
+    DERegionNa = case_when(
+      DERegionNa == "Mittelland" ~ 'Central Plateau',
+      DERegionNa == "Jura" ~ "Jura",
+      DERegionNa == "Alpennordflanke" ~ "Northern Alps",
+      DERegionNa == "Alpensüdflanke" ~ "Southern Alps",
+      DERegionNa == "Westliche Zentralalpen" ~ "Western Central Alps",
+      DERegionNa == "Östliche Zentralalpen" ~ "Eastern Central Alps",
+      TRUE ~ DERegionNa
+    )
+)
+
+###
+### Data Preparation
+###
+# Remove Z dimension
+st_zm(country)
+st_zm(lakes)
+
+# Filter Switzerland only (exclude other neighboring countries)
+country_ch <- country |> 
+  filter(ICC == "CH")
+
+# Set target CRS to Swiss LV95
+target_crs <- 2056 
+
+# Transformieren Sie das Seen-Objekt (falls es nicht bereits in LV95 ist)
+lakes <- st_transform(lakes, target_crs)
+
+# Transformieren Sie das Ländergrenzen-Objekt (falls es nicht bereits in LV95 ist)
+country_ch <- st_transform(country_ch, target_crs)
+
+# Filter only lakes that are withing Switzerland
+lakes <- st_intersection(lakes, country_ch)
+
+###
+### Plotting first plot
+###
+p1 = ggplot() +
+# Add Switzerland boundary as background
+geom_sf(data = country_ch, 
+        fill = "lightgray", # fill color of the country
+        color = "lightgray") + # border color of the country
+
+# Add lakes
+geom_sf(data = lakes, 
+        fill = "lightblue") + # fill color of lakes
+
+# Add sample grid points
+geom_point(data = richness_yearly, 
+            aes(x = XKoord_LV95, y = YKoord_LV95, color = HN), 
+            alpha = 1,
+            size = 0.8) +
+            scale_color_manual(values = pal) +
+
+# Alter coordinate system to Swiss LV95
+coord_sf(crs = 2056) + # crs = 2056 corresponds to swiss LV95
+
+# Set x- and y-axis to not display any ticks or labels
+theme(axis.ticks = element_blank(),
+    axis.text = element_blank()) +
+
+# Dont display a grid
+theme(panel.grid = element_blank()) +
+
+# Dont display x or y axis lines
+theme(axis.line = element_blank()) +
+
+# Dont display x-and y-axis titles
+theme(axis.title.x = element_blank(),
+    axis.title.y = element_blank()) +
+
+# Place legend at the bottom
+theme(legend.position = "bottom",
+    legend.box = "horizontal",
+    legend.spacing = unit(-1, "cm")) +
+
+# Place legend closer to the plots
+theme(legend.margin = margin(t = 0, r = 0, b = -10, l = 0, unit = "pt")) +
+
+# Don display legend title
+theme(legend.title = element_blank()) +
+
+# Decrease margin so plots are closer together
+theme(plot.margin = unit(c(0, 0, -1, 0), "cm")) +
+
+guides(
+    color = guide_legend(override.aes = list(size = 5)),
+    shape = guide_legend(override.aes = list(size = 5))
+)
+
+###
+### Second plot
+###
+p2 = ggplot() +
+# Add BGR as background
+geom_sf(data = bgr, aes(fill = DERegionNa), color = NA) +
+scale_fill_manual(values = pal) +
+
+# Add lakes
+geom_sf(data = lakes, 
+        fill = "lightblue") + # fill color of lakes
+
+# Add sample grid points
+geom_point(data = coords_unique, 
+            aes(x = XKoord_LV95, y = YKoord_LV95), 
+            alpha = 1,
+            size = 0.8,
+            color = "gray") +
+
+# Alter coordinate system to Swiss LV95
+coord_sf(crs = 2056) + # crs = 2056 corresponds to swiss LV95
+
+# Set x- and y-axis to not display any ticks or labels
+theme(axis.ticks = element_blank(),
+    axis.text = element_blank()) +
+
+# Dont display a grid
+theme(panel.grid = element_blank()) +
+
+# Dont display x or y axis lines
+theme(axis.line = element_blank()) +
+
+# Dont display x-and y-axis titles
+theme(axis.title.x = element_blank(),
+    axis.title.y = element_blank()) +
+
+# Place legend at the bottom
+theme(legend.position = "bottom",
+    legend.box = "horizontal") +
+
+# Place legend closer to the plots
+theme(legend.margin = margin(t = 0, r = 0, b = -10, l = 0, unit = "pt")) +
+
+# Don display legend title
+theme(legend.title = element_blank()) +
+
+# Decrease margin so plots are closer together
+theme(plot.margin = unit(c(0, 0, -1, 0), "cm"))
+
+# Combine both plots side by side
+combined_plot <- (p1 + p2) +
+    plot_annotation(tag_levels = 'a') +
+    plot_layout(
+    widths = c(1, 1)
+    ) &
+    theme(
+    plot.margin = margin(t = 0, r = -10, b = 10, l = -10, unit = "pt"),
+    legend.margin = margin(t = 0, r = 0, b = 0, l = 0, unit = "pt"),
+    plot.tag.position = c(0.037,0.95),
+    plot.tag = element_text(size = 12, face = "bold")
+    )
+
+# Save plot
+ggsave("outputs/plots_paper/fig-spatial_distribution_plot.png", 
+combined_plot, 
+width = 10, 
+height = 4,
+units = "in",
+dpi = 300)
+```
+
+# Overall species richness trend
+```{r}
+###
+### Load Data
+###
+richness_overall <- readRDS("rds_files/richness_overall.rds")
+richness_overall
+
+pred_time_centered <- readRDS("rds_files/pred_time_centered.rds")
+
+# Turn pred_time_centered into a dataframe if it is not already
+pred_time_centered <- as.data.frame(pred_time_centered)
+
+# Alter the first column called "x" to "yearMoos" by adding 2001 to it
+colnames(pred_time_centered)[colnames(pred_time_centered) == "x"] <- "yearMoos_centered"
+pred_time_centered$yearMoos <- pred_time_centered$yearMoos_centered + 2001
+pred_time_centered
+
+###
+### Plotting
+###
+plot = ggplot() +
+# Add confidence interval ribbon
+geom_ribbon(data = pred_time_centered,
+        aes(
+        x = yearMoos, 
+        ymin = conf.low, 
+        ymax = conf.high),
+        fill = pal[1], 
+        alpha = 0.2) +
+# Add points for every mean richness per year
+geom_point(data = richness_overall,
+            aes(x = yearMoos, y = gamma_richness),
+            color = pal[3], 
+            alpha = 1, 
+            size = 3) +
+# Add lines connecting the points
+geom_line(data = richness_overall,
+        aes(x = yearMoos, y = gamma_richness),
+        color = pal[3], 
+        alpha = 1, 
+        size = 1) +
+# Add Predicted trend line from GLMM
+geom_line(data = pred_time_centered,
+        aes(
+        x = yearMoos, 
+        y = predicted),
+        color = pal[1], 
+        linewidth = 1.2) +
+
+# Add axis description
+labs(x = "Year",
+    y = bquote("Species richness S in 10 m"^2)) +
+
+# Change x-axis breaks and labels 
+scale_x_continuous(
+breaks = seq(2001, 2023, by = 5),
+labels = seq(2001, 2023, by = 5) # Only place every 5th year label
+) +
+
+# Limit x axis for better visualization
+coord_cartesian(xlim = c(2001, 2023)) +
+
+# Do not display a legend
+theme(legend.position = "none") +
+
+# Set aspect ratio
+theme(aspect.ratio = 0.5) +
+
+# Only display horizontal grid lines
+theme(panel.grid.minor = element_blank(),
+      panel.grid.major.x = element_blank())
+
+# Save plot
+ggsave("outputs/plots_paper/fig-global-species-richness-trend.png",
+      plot = plot,
+      width = plot_width, 
+      height = 5, 
+      units = "in", 
+      dpi = 300)
+```
+
+# Species richness trends along biogeographical regions (BGR_6), habitat types (HN) and elevation quantiles
+```{r}
+###
+### Load necessary libraries
+###
+library(ggplot2)
+library(tidyverse)
+library(patchwork)
+library(ggsci)
+
+pal = pal_npg("nrc")(10)
+
+###
+### Load Data
+###
+pred_bgr <- readRDS("rds_files/pred_bgr.rds")
+pred_hn <- readRDS("rds_files/pred_hn.rds")
+pred_elevation <- readRDS("rds_files/pred_elevation.rds")
+print(pred_elevation, n = Inf)
+pred_bgr
+
+richness_yearly <- readRDS("rds_files/richness_yearly.rds")
+richness_yearly
+
+
+###
+### Data Preparation calculating mean richness per year and group
+###
+# Calculate the mean richness per year and BGR
+richness_yearly_bgr <- richness_yearly |>
+# Group by yearMoos_centered and BGR
+group_by(yearMoos, BGR_6) |>
+# Calculate mean and standard error of the richness
+summarise(
+    mean_richness = mean(richness), # Average richness
+    .groups = 'drop'
+)
+richness_yearly_bgr
+
+# Calculate the mean richness per year and HN
+richness_yearly_hn <- richness_yearly |>
+# Group by yearMoos_centered and HN
+group_by(yearMoos, HN) |>
+# Calculate mean and standard error of the richness
+summarise(
+    mean_richness = mean(richness), # Average richness
+    .groups = 'drop'
+)
+richness_yearly_hn
+
+###
+### Data Preparation renaming columns and adjusting year values
+###
+# Rename column "x" to "yearMoos" in pred_bgr
+colnames(pred_bgr)[colnames(pred_bgr) == "x"] <- "yearMoos"
+
+# Add 2001 to column "x" in pred_bgr to get actual year values
+pred_bgr$yearMoos <- pred_bgr$yearMoos + 2001
+pred_bgr
+
+
+# Rename column "x" to "yearMoos" in pred_hn
+colnames(pred_hn)[colnames(pred_hn) == "x"] <- "yearMoos"
+
+# Add 2001 to column "x" in pred_hn to get actual year values
+pred_hn$yearMoos <- pred_hn$yearMoos + 2001
+pred_hn
+
+
+# Rename column "x" to "yearMoos" in pred_elevation
+colnames(pred_elevation)[colnames(pred_elevation) == "x"] <- "yearMoos_scaled"
+pred_elevation
+
+# Add a new column "yearMoos" and add year values where 
+unique_scaled_values <- sort(unique(pred_elevation$yearMoos_scaled))
+real_years <- seq(2001, 2023, by = 1)
+pred_elevation$yearMoos <- real_years[match(pred_elevation$yearMoos_scaled, unique_scaled_values)]
+
+pred_elevation
+
+quantile_labels <- c("Minimum elevation", "1. Quartile (25%)", 
+                     "Median (50%)", "3. Quartile (75%)", "Maximum elevation")
+
+###
+### Plot richness trends along biogeographical regions
+###
+p_bgr = ggplot() +
+            # Add mean richness data points per year and BGR_6
+            geom_point(data = richness_yearly_bgr, 
+            aes(x = yearMoos, y = mean_richness, colour = BGR_6), alpha = 0.2) +
+            # Add lines connecting the points
+            geom_line(data = richness_yearly_bgr, 
+            aes(x = yearMoos, y = mean_richness, colour = BGR_6), alpha = 0.2) +
+            # Add model predictions (trend lines)
+            geom_line(data = pred_bgr, aes(x = yearMoos, y = predicted, colour = group), size = 1.2) +
+
+# Set color palette
+scale_color_manual(values = pal) + 
+
+# Place only every 5th year label on x-axis
+scale_x_continuous(
+    breaks = seq(min(richness_yearly_bgr$yearMoos), max(richness_yearly_bgr$yearMoos), by = 5),
+    labels = seq(2001, 2023, by = 5) # Only place every 5th year label
+) +
+
+# Set xlim for better visualization
+coord_cartesian(xlim = c(2001, 2023)) +
+
+# Set labels
+labs(x = "Year",
+y = "Species richness (S)",
+colour = "BGR_6") +
+
+# Place legend at the bottom
+theme(legend.position = "bottom") +
+theme(legend.direction = "horizontal") +
+
+# # Arrange legend items in one row
+guides(colour = guide_legend(nrow = 1, byrow = TRUE)) +
+
+# Increase spacing between legend items
+theme(legend.key.spacing.x = unit(0.5, "cm")) +
+
+# Increase legend key size
+theme(legend.key.size = unit(0.8, "cm")) +
+
+# Do not display legend title
+theme(legend.title = element_blank())
+
+###
+### Plot richness trends along HN
+###
+p_hn = ggplot() +
+            # Add mean richness data points per year and HN
+            geom_point(data = richness_yearly_hn, 
+            aes(x = yearMoos, y = mean_richness, colour = HN), alpha = 0.2) +
+            # Add lines connecting the points
+            geom_line(data = richness_yearly_hn, 
+            aes(x = yearMoos, y = mean_richness, colour = HN), alpha = 0.2) +
+            # Add model predictions (trend lines)
+            geom_line(data = pred_hn, aes(x = yearMoos, y = predicted, colour = group), size = 1.2) +
+
+# Set color palette
+scale_color_manual(values = pal) + 
+
+# Place only every 5th year label on x-axis
+scale_x_continuous(
+    breaks = seq(min(richness_yearly_hn$yearMoos), max(richness_yearly_hn$yearMoos), by = 5),
+    labels = seq(2001, 2023, by = 5) # Only place every 5th year label
+) +
+
+# Set xlim for better visualization
+coord_cartesian(xlim = c(2001, 2023)) +
+
+# Set labels
+labs(x = "Year",
+y = "Species richness (S)",
+colour = "HN") +
+
+# Place legend at the bottom
+theme(legend.position = "bottom") +
+theme(legend.direction = "horizontal") +
+
+# # Arrange legend items in one row
+guides(colour = guide_legend(nrow = 1, byrow = TRUE)) +
+
+# Increase spacing between legend items
+theme(legend.key.spacing.x = unit(0.95, "cm")) +
+
+# Increase legend key size
+theme(legend.key.size = unit(0.8, "cm")) +
+
+# Do not display legend title
+theme(legend.title = element_blank())
+
+###
+### Plot richness trends along elevation quantiles
+###
+pred_elevation
+richness_yearly_elevation
+
+p_ele = ggplot() +
+            geom_line(data = pred_elevation, 
+            aes(x = yearMoos, y = predicted, colour = group), size = 1.2) +
+
+# Set color palette
+scale_color_manual(values = pal,
+                    labels = quantile_labels) +
+
+# Place only every 5th year label on x-axis
+scale_x_continuous(
+    breaks = seq(min(richness_yearly_hn$yearMoos), max(richness_yearly_hn$yearMoos), by = 5),
+    labels = seq(2001, 2023, by = 5) # Only place every 5th year label
+) +
+
+# Set xlim for better visualization
+coord_cartesian(xlim = c(2001, 2023)) +
+
+# Set labels
+labs(x = "Year",
+y = "Species richness (S)",
+colour = "HN") +
+
+# Place legend at the bottom
+theme(legend.position = "bottom") +
+theme(legend.direction = "horizontal") +
+
+# # Arrange legend items in one row
+guides(colour = guide_legend(nrow = 1, byrow = TRUE)) +
+
+# Increase spacing between legend items
+theme(legend.key.spacing.x = unit(1, "cm")) +
+
+# Increase legend key size
+theme(legend.key.size = unit(0.8, "cm")) +
+
+# Do not display legend title
+theme(legend.title = element_blank())
+
+###
+### Stitch plots together
+###
+# Stitch all plots together using patchwork
+combined_plot = (p_bgr / p_hn / p_ele) +
+plot_layout(axes = "collect") +
+plot_annotation(tag_levels = 'a') &
+theme(plot.tag.position = c(-0.04,0.98),
+plot.tag = element_text(size = 12, face = "bold"),
+plot.margin = margin(t = 0, r = 0, b = 0, l = 20, unit = "pt")
+)
+
+# Save both plots 
+ggsave("outputs/plots_paper/fig-species-trend-bgr-hn-ele.png", 
+       plot = combined_plot, 
+       width = plot_width, 
+       height = 11, 
+       units = "in", 
+       dpi = 300)
+```
+
+# Individual species occurance trends
+```{r}
+###
+### Load Data
+###
+glm_trend_summary_significant <- readRDS("rds_files/glm_trend_summary_significant.rds")
+glm_trend_summary_significant
+
+###
+### Data Preparation
+###
+# Define significance level order
+level_order <- c("highly significant", "very significant", "significant")
+
+# Order the factor level accordingly
+glm_trend_summary_significant <- glm_trend_summary_significant |>
+mutate(
+    significance_level = fct_relevel(significance_level, level_order)
+)
+
+###
+### Plotting
+###
+# Plotting the significant species (with p-value below 0.05)
+species_trends_plot <- ggplot(glm_trend_summary_significant, 
+    aes(x = reorder(Art, percent_change_per_year), 
+        y = percent_change_per_year,
+        fill = significance_level)) +
+geom_col() + # Create a bar plot
+coord_flip() + # Flipes the bars from vertical to horizontal
+labs(
+x = "Species",
+y = "Yearly change in percent",
+) +
+scale_fill_manual(
+values = c(
+    "highly significant" = pal[5],
+    "very significant" = pal[7],
+    "significant" = pal[6],
+    "not significant" = pal[9]
+),
+name = "Significance level"
+) +
+
+# Place legend at the bottom center
+theme(legend.position = "bottom") +
+# Place the legend slightly to the left
+theme(legend.justification = "center") +
+theme(legend.direction = "horizontal") +
+
+# Add grid back in y direction only
+theme(panel.grid.major.x = element_line(color = "gray80"),
+      panel.grid.minor.x = element_line(color = "gray80"),
+      panel.grid.minor.y = element_line(color = "gray80")) +
+
+# Do not display legend title
+theme(legend.title = element_blank())
+
+# Save plot
+ggsave("outputs/plots_paper/fig-significant-species-trend.png", 
+       plot = species_trends_plot, 
+       width = 10, 
+       height = 11, 
+       units = "in", 
+       dpi = 300)
+```
+
+# Heatmap of significant species occurrences over time
+
+```{r}
+###
+### Load Data
+###
+presence_absence_significant <- readRDS("rds_files/presence_absence_significant.rds")
+
+###
+### Plotting
+###
+# Plot heatmap for significant species
+heat = ggplot(presence_absence_significant,
+aes(x = yearMoos,
+    y = reorder(Art, total_successes), # Reorder by total occurrences
+    fill = Successes)) +
+geom_tile(color = "white") +
+geom_text(aes(label = Successes), color = "white", size = 3) +
+scale_fill_viridis_c() +
+labs(
+x = "Year", 
+y = "Species",
+fill = "Occurrences"
+) +
+theme(axis.text.y = element_text(size = 8)) +
+# Set grid to false
+theme(panel.grid = element_blank()) +
+# Change x limits to start from 2001
+coord_cartesian(xlim = c(2001, max(presence_absence_significant$yearMoos))) +
+# Change x ticks to show every 5 years
+scale_x_continuous(    
+breaks = seq(2001, 2023, by = 5) 
+) +
+# Place the legend at the bottom
+theme(legend.position = "bottom") +
+# Place the legend in the center
+theme(legend.justification = "center") +
+# Make the legend horizontal
+theme(legend.direction = "horizontal")
+
+# Save plot
+ggsave("outputs/plots_paper/fig-significant-species-heatmap.png", 
+       plot = heat, 
+       width = plot_width - 2, 
+       height = 13, 
+       units = "in", 
+       dpi = 300)
+```

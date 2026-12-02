@@ -1,0 +1,45 @@
+# Test and save files
+test.r
+test.qmd
+code_savefile.qmd
+copies_and_tests
+
+# Files only needed for local use
+plots_presentation.qmd
+geladene_pakete.csv
+index_v1.pdf
+index_v2.pdf
+
+# Rhistory backup thing i dont wanna upload entire Rhistory since this will be done with Github
+.Rhistory
+.Rproj.user
+.RData
+PA2_BDM_Bryophytes_wismecla.Rproj
+
+# Quarto Extensions folder (only needed for rendering)
+_extensions
+
+# Template files for testing quarto renderings
+template.qmd
+template.pdf
+template.tex
+template_bibliography.bib
+template_files
+plots
+/.luarc.json
+
+# Quarto extension related files
+*.bst
+*.cls
+*.csl
+
+# Cached files
+index_files
+index_cache
+
+# Temporary Latex files
+*.spl
+*.upa
+*.upb
+*.tex
+*.fdb_latexmk
